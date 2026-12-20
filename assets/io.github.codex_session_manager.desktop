@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Codex Session Manager
+Name[zh_CN]=Codex 会话管理器
+Comment=Browse and export local Codex sessions
+Comment[zh_CN]=浏览和导出本地 Codex 会话
+Exec=codex-session-manager
+Icon=io.github.codex_session_manager
+Terminal=false
+Categories=Utility;
+StartupWMClass=io.github.codex_session_manager

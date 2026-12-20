@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  WiX v6 source for the Codex Session Manager MSI.
+  Build from the repository root (see .github/workflows/release.yml):
+    wix build packaging/windows/main.wxs -arch x64 -ext WixToolset.UI.wixext
+      -d Version=<x.y.z> -d ExePath=<exe> -d IconPath=<ico> -d LicenseRtf=<rtf>
+      -o codex-session-manager-windows-x64.msi
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+  <Package Name="Codex Session Manager"
+           Manufacturer="xufenyi"
+           Version="$(var.Version)"
+           UpgradeCode="3ACA7AB9-550A-4849-8F84-C5E4CC9A3E5B"
+           Scope="perMachine">
+
+    <SummaryInformation Description="Browse, search, and export local Codex sessions." />
+    <MajorUpgrade DowngradeErrorMessage="A newer version of Codex Session Manager is already installed." />
+    <MediaTemplate EmbedCab="yes" />
+
+    <Icon Id="AppIcon.ico" SourceFile="$(var.IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="AppIcon.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/xufenyi/codex-session-manager" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/xufenyi/codex-session-manager/issues" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Codex Session Manager">
+        <Component Id="MainExecutable" Bitness="always64">
+          <File Id="AppExe" Source="$(var.ExePath)" KeyPath="yes">
+            <Shortcut Id="StartMenuShortcut"
+                      Directory="ProgramMenuFolder"
+                      Name="Codex Session Manager"
+                      Description="Browse, search, and export local Codex sessions"
+                      Advertise="yes" />
+          </File>
+        </Component>
+      </Directory>
+    </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder" />
+
+    <Feature Id="Main" Title="Codex Session Manager" Level="1">
+      <ComponentRef Id="MainExecutable" />
+    </Feature>
+
+    <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
+    <WixVariable Id="WixUILicenseRtf" Value="$(var.LicenseRtf)" />
+  </Package>
+</Wix>

@@ -1,0 +1,45 @@
+[package]
+name = "codex-session-manager"
+version = "0.2.0"
+edition = "2024"
+license = "Apache-2.0"
+
+[features]
+default = ["desktop"]
+desktop = ["dep:gpui", "dep:gpui_platform", "dep:unicode-segmentation", "dep:image", "dep:raw-window-handle", "dep:x11rb"]
+
+[[bin]]
+name = "codex-session-manager"
+path = "src/main.rs"
+required-features = ["desktop"]
+
+[dependencies]
+anyhow = "1"
+dirs = "6"
+gpui = { version = "=0.3.0", optional = true }
+gpui_platform = { version = "=0.3.0", optional = true }
+jiff = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+toml = "1"
+unicode-segmentation = { version = "1", optional = true }
+uuid = "1"
+walkdir = "2"
+zstd = { version = "0.13", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gpui_platform = { version = "=0.3.0", optional = true, features = ["wayland", "x11"] }
+image = { version = "0.25", default-features = false, features = ["png"], optional = true }
+raw-window-handle = { version = "0.6", optional = true }
+x11rb = { version = "0.13", optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui_platform = { version = "=0.3.0", optional = true, features = ["font-kit"] }
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["NSApplication", "NSImage", "std"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSData", "std"] }
+
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3"
+image = { version = "0.25", default-features = false, features = ["png", "ico"] }
