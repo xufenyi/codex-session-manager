@@ -73,13 +73,14 @@ fn set_platform_icon() {}
 
 #[cfg(target_os = "linux")]
 fn set_x11_icon(window: &gpui::Window) -> anyhow::Result<()> {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use raw_window_handle::RawWindowHandle;
     use x11rb::{
         protocol::xproto::{AtomEnum, ConnectionExt, PropMode},
         wrapper::ConnectionExt as _,
     };
 
-    let xid = match window.window_handle()?.as_raw() {
+    // gpui::Window's inherent window_handle() returns AnyWindowHandle directly.
+    let xid = match window.window_handle().as_raw() {
         RawWindowHandle::Xcb(handle) => handle.window.get(),
         RawWindowHandle::Xlib(handle) => handle.window as u32,
         // Wayland shells associate the app ID with the installed desktop entry.

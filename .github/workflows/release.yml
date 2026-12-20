@@ -17,7 +17,7 @@ jobs:
     name: Windows x64
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up MSVC environment
         uses: ilammy/msvc-dev-cmd@v1
@@ -78,7 +78,7 @@ jobs:
           $uninstall = Start-Process msiexec -ArgumentList "/x `"$msi`" /qn /norestart" -Wait -PassThru
           if ($uninstall.ExitCode -ne 0) { throw "msiexec uninstall failed with $($uninstall.ExitCode)" }
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows-x64
           path: |
@@ -91,7 +91,7 @@ jobs:
     # Build on the oldest supported base for wider glibc compatibility.
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install GPUI system dependencies
         run: |
@@ -152,7 +152,7 @@ jobs:
           test -f /usr/share/applications/io.github.codex_session_manager.desktop
           sudo dpkg -r codex-session-manager
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: linux-x64-deb
           path: dist/codex-session-manager-linux-x64.deb
@@ -164,7 +164,7 @@ jobs:
     env:
       MACOSX_DEPLOYMENT_TARGET: "12.0"
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Ensure the Metal toolchain is available
         run: |
@@ -216,7 +216,7 @@ jobs:
           done
           test -f dist/codex-session-manager-macos-arm64.dmg
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: macos-arm64-dmg
           path: dist/codex-session-manager-macos-arm64.dmg
@@ -228,9 +228,9 @@ jobs:
     needs: [windows, linux, macos]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
