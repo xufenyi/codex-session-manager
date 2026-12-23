@@ -1,9 +1,12 @@
 use std::{
     env, fs,
-    io::{self, BufReader, Write},
+    io::{self, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
-    sync::mpsc::{Receiver, RecvTimeoutError, sync_channel},
+    sync::{
+        Arc, Mutex,
+        mpsc::{Receiver, RecvTimeoutError, sync_channel},
+    },
     thread,
     time::{Duration, Instant},
 };
@@ -16,6 +19,8 @@ use uuid::Uuid;
 use crate::{session::Session, store::visit_lines};
 
 const RPC_TIMEOUT: Duration = Duration::from_secs(45);
+const STARTUP_STDERR_LIMIT: usize = 4096;
+const CODEX_EXE: &str = if cfg!(windows) { "codex.exe" } else { "codex" };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Operation {
@@ -131,9 +136,10 @@ impl Location {
 
 pub fn find_binary(selected: Option<&Path>) -> Result<PathBuf> {
     if let Some(selected) = selected {
-        return executable(selected).context("The configured Codex executable is unavailable");
+        return resolve_binary(selected).with_context(|| {
+            format!("Cannot use the selected Codex CLI ({})", selected.display())
+        });
     }
-    let name = if cfg!(windows) { "codex.exe" } else { "codex" };
     let mut folders = env::var_os("PATH")
         .as_ref()
         .map(|paths| env::split_paths(paths).collect())
@@ -152,20 +158,57 @@ pub fn find_binary(selected: Option<&Path>) -> Result<PathBuf> {
         .into_iter()
         .filter(|directory| directory.is_absolute())
     {
-        if let Ok(binary) = executable(&directory.join(name)) {
+        if let Ok(binary) = resolve_binary(&directory.join(CODEX_EXE)) {
             return Ok(binary);
         }
-        if let Some(binary) = npm_binary(&directory, name) {
+        if let Some(binary) = npm_binary(&directory) {
+            return Ok(binary);
+        }
+    }
+    if !cfg!(windows) {
+        let nvm = env::var_os("NVM_DIR")
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| dirs::home_dir().map(|home| home.join(".nvm")));
+        if let Some(binary) = nvm
+            .filter(|path| path.is_absolute())
+            .and_then(|path| nvm_binary(&path))
+        {
             return Ok(binary);
         }
     }
     bail!("Codex CLI was not found. Select its executable from the Codex CLI menu.")
 }
 
+fn resolve_binary(path: &Path) -> Result<PathBuf> {
+    let path = path.canonicalize()?;
+    if path.ends_with("@openai/codex/bin/codex.js") {
+        let package_root = path
+            .parent()
+            .and_then(Path::parent)
+            .expect("Codex npm package root");
+        return npm_package_binary(package_root).with_context(|| {
+            format!(
+                "The Codex npm installation has no usable native binary for {} {}",
+                env::consts::OS,
+                env::consts::ARCH
+            )
+        });
+    }
+    executable(&path)
+}
+
 fn executable(path: &Path) -> Result<PathBuf> {
     let path = path.canonicalize()?;
     if !path.is_file() {
         bail!("Expected an executable file");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if path.metadata()?.permissions().mode() & 0o111 == 0 {
+            bail!("The file does not have execute permission");
+        }
     }
     if cfg!(windows)
         && !path
@@ -179,7 +222,7 @@ fn executable(path: &Path) -> Result<PathBuf> {
     Ok(path)
 }
 
-fn npm_binary(directory: &Path, name: &str) -> Option<PathBuf> {
+fn npm_package_binary(package_root: &Path) -> Option<PathBuf> {
     let (platform, target) = match (env::consts::OS, env::consts::ARCH) {
         ("windows", "x86_64") => ("win32-x64", "x86_64-pc-windows-msvc"),
         ("windows", "aarch64") => ("win32-arm64", "aarch64-pc-windows-msvc"),
@@ -190,24 +233,60 @@ fn npm_binary(directory: &Path, name: &str) -> Option<PathBuf> {
         _ => return None,
     };
     let package = format!("codex-{platform}");
-    for installation in [
-        directory.join("node_modules/@openai"),
-        directory.join("../lib/node_modules/@openai"),
-    ] {
-        for base in [
-            installation
-                .join("codex/node_modules/@openai")
-                .join(&package),
-            installation.join(&package),
-            installation.join("codex"),
-        ] {
-            if let Ok(binary) = executable(&base.join("vendor").join(target).join("bin").join(name))
-            {
-                return Some(binary);
-            }
-        }
-    }
-    None
+    let scope = package_root.parent()?;
+    [
+        package_root.join("node_modules/@openai").join(&package),
+        scope.join(&package),
+        package_root.to_owned(),
+    ]
+    .into_iter()
+    .find_map(|base| executable(&base.join("vendor").join(target).join("bin").join(CODEX_EXE)).ok())
+}
+
+fn npm_binary(directory: &Path) -> Option<PathBuf> {
+    [
+        "node_modules/@openai/codex",
+        "../lib/node_modules/@openai/codex",
+    ]
+    .into_iter()
+    .find_map(|relative| npm_package_binary(&directory.join(relative)))
+}
+
+fn nvm_binary(root: &Path) -> Option<PathBuf> {
+    let default = fs::read_to_string(root.join("alias/default")).ok();
+    let default = default
+        .as_deref()
+        .and_then(|value| node_version(value.trim().trim_start_matches('v')));
+    let mut installations: Vec<_> = fs::read_dir(root.join("versions/node"))
+        .ok()?
+        .filter_map(|entry| {
+            let path = entry.ok()?.path();
+            let version = node_version(path.file_name()?.to_str()?.strip_prefix('v')?)?;
+            let [major, minor, patch] = version.as_slice() else {
+                return None;
+            };
+            Some(([*major, *minor, *patch], path))
+        })
+        .collect();
+    installations.sort_unstable_by_key(|(version, _)| {
+        let preferred = default
+            .as_deref()
+            .is_some_and(|prefix| version.starts_with(prefix));
+        std::cmp::Reverse((preferred, *version))
+    });
+    installations.into_iter().find_map(|(_, path)| {
+        let directory = path.join("bin");
+        resolve_binary(&directory.join(CODEX_EXE))
+            .ok()
+            .or_else(|| npm_binary(&directory))
+    })
+}
+
+fn node_version(value: &str) -> Option<Vec<u64>> {
+    value
+        .split('.')
+        .map(|component| component.parse().ok())
+        .collect()
 }
 
 #[derive(Debug)]
@@ -402,17 +481,21 @@ impl Server {
             .env("CODEX_SQLITE_HOME", &location.sqlite)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
             command.creation_flags(0x0800_0000);
         }
-        let mut child = command
-            .spawn()
-            .context("Could not start the local Codex App Server")?;
+        let mut child = command.spawn().with_context(|| {
+            format!(
+                "Could not start the local Codex App Server ({})",
+                binary.display()
+            )
+        })?;
         let input = child.stdin.take().expect("Piped App Server input");
         let output = child.stdout.take().expect("Piped App Server output");
+        let mut stderr = child.stderr.take().expect("Piped App Server stderr");
         let (sender, receiver) = sync_channel(32);
         let mut server = Self {
             child,
@@ -420,6 +503,21 @@ impl Server {
             output: receiver,
             request: 0,
         };
+        let stderr_tail = Arc::new(Mutex::new(Vec::new()));
+        let captured = Arc::clone(&stderr_tail);
+        let (stderr_done, stderr_drained) = sync_channel(1);
+        thread::Builder::new()
+            .name("codex-stderr".into())
+            .spawn(move || {
+                let mut buffer = [0; STARTUP_STDERR_LIMIT];
+                while let Ok(count @ 1..) = stderr.read(&mut buffer) {
+                    let mut tail = captured.lock().expect("Codex stderr buffer");
+                    let discard = (tail.len() + count).saturating_sub(STARTUP_STDERR_LIMIT);
+                    tail.drain(..discard);
+                    tail.extend_from_slice(&buffer[..count]);
+                }
+                let _ = stderr_done.send(());
+            })?;
         thread::Builder::new()
             .name("codex-stdio".into())
             .spawn(move || {
@@ -439,8 +537,38 @@ impl Server {
                     },
                 );
             })?;
-        let initialized = server.call("initialize", &json!({"clientInfo": {"name": "codex_session_manager", "title": "Codex Session Manager", "version": env!("CARGO_PKG_VERSION")}}))
-            .map_err(|error| anyhow::anyhow!("Could not initialize Codex: {error}"))?;
+        let client = json!({"clientInfo": {
+            "name": "codex_session_manager",
+            "title": "Codex Session Manager",
+            "version": env!("CARGO_PKG_VERSION"),
+        }});
+        let initialized = server.call("initialize", &client).map_err(|error| {
+            let stderr_closed = stderr_drained
+                .recv_timeout(Duration::from_millis(100))
+                .is_ok();
+            let mut details = format!("Could not initialize Codex ({}): {error}", binary.display());
+            for attempt in 0..=4 {
+                match server.child.try_wait() {
+                    Ok(Some(status)) => {
+                        details.push_str(&format!(" Process status: {status}."));
+                        break;
+                    }
+                    Ok(None) if stderr_closed && attempt < 4 => {
+                        thread::sleep(Duration::from_millis(5))
+                    }
+                    _ => break,
+                }
+            }
+            let tail = stderr_tail.lock().expect("Codex stderr buffer");
+            let stderr: String = String::from_utf8_lossy(&tail)
+                .chars()
+                .filter(|character| !character.is_control() || matches!(character, '\n' | '\t'))
+                .collect();
+            if !stderr.trim().is_empty() {
+                details.push_str(&format!("\n{}", stderr.trim()));
+            }
+            anyhow::anyhow!(details)
+        })?;
         let reported = initialized
             .get("codexHome")
             .and_then(Value::as_str)
@@ -524,5 +652,89 @@ impl Drop for Server {
         }
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    fn write_executable(path: &Path, body: &str) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, body).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    #[test]
+    fn resolves_npm_symlink_and_checks_the_native_package() {
+        let root = tempfile::tempdir().unwrap();
+        let package = root.path().join("lib/node_modules/@openai/codex");
+        let script = package.join("bin/codex.js");
+        let entry = root.path().join("bin/codex");
+        write_executable(&script, "#!/usr/bin/env node\n");
+        fs::create_dir(entry.parent().unwrap()).unwrap();
+        symlink(&script, &entry).unwrap();
+        let error = find_binary(Some(&entry)).unwrap_err();
+        assert!(format!("{error:#}").contains("no usable native binary"));
+
+        let (platform, target) = match (env::consts::OS, env::consts::ARCH) {
+            ("macos", "aarch64") => ("darwin-arm64", "aarch64-apple-darwin"),
+            ("macos", "x86_64") => ("darwin-x64", "x86_64-apple-darwin"),
+            ("linux", "aarch64") => ("linux-arm64", "aarch64-unknown-linux-musl"),
+            ("linux", "x86_64") => ("linux-x64", "x86_64-unknown-linux-musl"),
+            _ => return,
+        };
+        let binary = package.join(format!(
+            "node_modules/@openai/codex-{platform}/vendor/{target}/bin/codex"
+        ));
+        write_executable(&binary, "");
+        let expected = binary.canonicalize().unwrap();
+        assert_eq!(find_binary(Some(&entry)).unwrap(), expected);
+        assert_eq!(find_binary(Some(&script)).unwrap(), expected);
+        assert_eq!(find_binary(Some(&binary)).unwrap(), expected);
+        assert_eq!(npm_binary(entry.parent().unwrap()).unwrap(), expected);
+    }
+
+    #[test]
+    fn nvm_prefers_numeric_default_then_latest_usable_installation() {
+        let nvm = tempfile::tempdir().unwrap();
+        let older = nvm.path().join("versions/node/v9.20.0/bin/codex");
+        let newer = nvm.path().join("versions/node/v22.3.0/bin/codex");
+        let missing = nvm.path().join("versions/node/v24.0.0/bin");
+        write_executable(&older, "");
+        write_executable(&newer, "");
+        fs::create_dir_all(missing).unwrap();
+        let alias = nvm.path().join("alias/default");
+        fs::create_dir(alias.parent().unwrap()).unwrap();
+        fs::write(&alias, "9\n").unwrap();
+        assert_eq!(
+            nvm_binary(nvm.path()).unwrap(),
+            older.canonicalize().unwrap()
+        );
+        fs::write(&alias, "lts/*\n").unwrap();
+        assert_eq!(
+            nvm_binary(nvm.path()).unwrap(),
+            newer.canonicalize().unwrap()
+        );
+    }
+
+    #[test]
+    fn initialize_failure_includes_child_stderr_and_exit_status() {
+        let root = tempfile::tempdir().unwrap();
+        let binary = root.path().join("codex");
+        write_executable(
+            &binary,
+            "#!/bin/sh\nread -r request\nprintf 'env: node: No such file or directory\\n' >&2\nexit 127\n",
+        );
+        let location = Location::resolve(root.path()).unwrap();
+        let error = execute(&binary, &location, Operation::Delete, Vec::new()).unwrap_err();
+        let message = format!("{error:#}");
+        assert!(message.contains("Could not initialize Codex"), "{message}");
+        assert!(message.contains("127"), "{message}");
+        assert!(
+            message.contains("env: node: No such file or directory"),
+            "{message}"
+        );
     }
 }
